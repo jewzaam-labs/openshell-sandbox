@@ -88,7 +88,9 @@ STOPPING = threading.Event()
 # freed slot instead of waiting out the rest of --interval.
 WAKE = threading.Event()
 
-_children_lock = threading.Lock()
+# Reentrant: _on_signal runs on the main thread between bytecodes and takes
+# this lock, which that same thread may already hold.
+_children_lock = threading.RLock()
 _children: set[int] = set()  # pids of running subprocesses
 
 
@@ -240,6 +242,15 @@ def gateway_flag() -> list[str]:
 # ---------------------------------------------------------------------------
 
 def load_config(path: Path) -> dict:
+    """Read and validate the config; any malformed shape is a ValueError, so
+    the reload in main() keeps the previous config instead of crashing."""
+    try:
+        return _load_config(path)
+    except (TypeError, AttributeError, KeyError) as exc:
+        raise ValueError(f"malformed config: {exc!r}") from exc
+
+
+def _load_config(path: Path) -> dict:
     cfg = json.loads(path.read_text(encoding="utf-8"))
     cfg["state_dir"] = Path(os.path.expanduser(cfg.get("state_dir", "~/.local/state/pr-autoreview")))
     cfg["max_parallel"] = int(cfg.get("max_parallel", DEFAULT_MAX_PARALLEL))
@@ -766,9 +777,14 @@ def findings_by_severity(out: Path):
              if not p.name.endswith(("-supplementary.json", "-intent.json"))] if out.is_dir() else []
     if len(files) != 1:
         return None
+    # The file is untrusted sandbox output used only for a log note: any shape
+    # but the expected one is "unknown", never an error after a review posted.
     try:
-        found = json.loads(files[0].read_text(encoding="utf-8")).get("findings") or []
-    except (OSError, json.JSONDecodeError):
+        doc = json.loads(files[0].read_text(encoding="utf-8"))
+    except (OSError, ValueError):  # ValueError: bad UTF-8 and bad JSON
+        return None
+    found = (doc.get("findings") or []) if isinstance(doc, dict) else None
+    if not isinstance(found, list) or not all(isinstance(f, dict) for f in found):
         return None
     counts: dict[str, int] = {}
     for f in found:

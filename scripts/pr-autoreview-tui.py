@@ -37,6 +37,7 @@ import curses
 import fcntl
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -181,6 +182,16 @@ def load(state_dir: Path, sort: str = "activity", hide_done: bool = False) -> li
     if hide_done:
         heads = [h for h in heads if not h.done]
     return sorted(heads, key=SORTS[sort])
+
+
+# Sandbox output reaches these strings (last_error, file names) and is
+# attacker-influenced: replace control characters other than newline and tab so
+# an escape sequence cannot drive the operator's terminal.
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def clean(text: str) -> str:
+    return _CONTROL.sub("?", text)
 
 
 def row(head) -> str:
@@ -363,8 +374,8 @@ def main() -> int:
         return 2
     if args.dump:
         for head in load(state_dir, args.sort):
-            print(row(head))
-            print("\n".join(f"    {ln}" for ln in head.detail()[1:]))
+            print(clean(row(head)))
+            print(clean("\n".join(f"    {ln}" for ln in head.detail()[1:])))
         return 0
     last = curses.wrapper(tui, state_dir, args.sort)
     if last:
