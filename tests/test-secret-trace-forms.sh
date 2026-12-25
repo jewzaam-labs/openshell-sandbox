@@ -46,6 +46,22 @@ check_masked "spaced" 'leak sentinel$HOME "q" x' 'sentinel'
 check_masked "single-quoted" "it's-a-leak-sentinel-9" 'sentinel'
 check_masked "multi-line" $'-----BEGIN KEY-----\nleak-sentinel-body\n-----END KEY-----' 'sentinel'
 
+# --- the filter's sed never gets a secret in its argv (visible in ps) ---
+mkdir -p "${TMP}/sedbin"
+REAL_SED="$(command -v sed)"
+cat > "${TMP}/sedbin/sed" <<SED
+#!/bin/bash
+printf '%s\n' "\$@" >> "${TMP}/sed-argv"
+exec "${REAL_SED}" "\$@"
+SED
+chmod +x "${TMP}/sedbin/sed"
+PATH="${TMP}/sedbin:${PATH}" run_trace 'argv-leak-sentinel-9' > /dev/null
+[[ -s "${TMP}/sed-argv" ]] || { echo "FAIL: sed stub not exercised (vacuous)" >&2; fail=1; }
+if grep -qF -- 'sentinel' "${TMP}/sed-argv"; then
+    echo "FAIL: secret reached sed argv" >&2
+    fail=1
+fi
+
 # --- discover_ac_field ---
 mkdir -p "${TMP}/bin"
 cat > "${TMP}/bin/curl" <<'CURL'

@@ -70,11 +70,13 @@ start_redacted_xtrace() {
         for form in "$val" "$q" "${val@Q}" "${qn%\\n\'}"; do
             [[ "$form" != *$'\n'* ]] || continue
             form="$(printf '%s' "$form" | sed 's/[][\\.*^$]/\\&/g')"
-            sed_args+=(-e "s${d}${form}${d}REDACTED${d}g")
+            sed_args+=("s${d}${form}${d}REDACTED${d}g")
         done
     done
     [[ ${#sed_args[@]} -gt 0 ]] || return 0
-    exec {fd}> >(sed -u "${sed_args[@]}" >&2)
+    # The program goes in through a descriptor (printf is a builtin): secrets in
+    # sed's argv would show in the process list.
+    exec {fd}> >(sed -u -f <(printf '%s\n' "${sed_args[@]}") >&2)
     BASH_XTRACEFD=$fd
 }
 
