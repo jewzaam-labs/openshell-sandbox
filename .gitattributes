@@ -1,0 +1,9 @@
+# Run inside Linux containers or by make: a CRLF checkout breaks bash
+# (`set: pipefail: invalid option name`), so these stay LF everywhere.
+*.sh text eol=lf
+*.py text eol=lf
+Makefile text eol=lf
+Containerfile* text eol=lf
+**/Containerfile* text eol=lf
+bin/* text eol=lf
+scripts/scode text eol=lf
