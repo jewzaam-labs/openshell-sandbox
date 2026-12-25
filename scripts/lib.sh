@@ -784,7 +784,14 @@ def diff_block:
         rm -f "$reviews_file"
     else
         # One half is missing, so reviews cannot be grouped. Keep the flat
-        # sections and say what could not be read.
+        # sections and say what could not be read. Reviews that did load are
+        # rendered ungrouped, so a failed inline fetch does not blank them.
+        if [[ "$pr_review_count" != unavailable ]]; then
+            pr_reviews=$(jq -r '
+                .[] | "### @\(.user.login // "unknown") — \(.state // "") — \((.submitted_at // "")[0:16] | gsub("T"; " "))\n\n"
+                      + (if ((.body // "") | test("\\S")) then "\(.body)\n" else "_No comment._\n" end)' \
+                <<<"$reviews_json")
+        fi
         pr_extra_heading="## Inline Review Comments (${pr_inline_count})"
         pr_extra="$pr_inline"
     fi
@@ -838,7 +845,10 @@ def diff_block:
     } > "${sandbox_dir}/${repo_name}/pr-comments.md"
     echo "    wrote pr-comments.md" >&2
 
-    # jira-context.md — Jira issue context (skip for personal/home profiles)
+    # jira-context.md — Jira issue context (skip for personal/home profiles).
+    # Cleared first: a file from the previous PR in this checkout must not
+    # outlive the early returns below and pass as this PR's requirements.
+    rm -f "${sandbox_dir}/${repo_name}/jira-context.md" "${sandbox_dir}/${repo_name}/jira-comments.md"
     personal_profile "$profile" && return 0
 
     local jira_keys
@@ -917,11 +927,12 @@ sandbox_image_for() {
 # Repo visibility helpers
 # ---------------------------------------------------------------------------
 
-# Check if repo is private via gh CLI. Returns 0 if private, 1 if public.
+# Check if repo is private via gh CLI. Returns 0 if private, 1 if public, 2 if
+# gh could not answer (an unknown repo is not a public one).
 is_private_repo() {
     local url="${1%/}"
     local private
-    private=$(gh repo view "$url" --json isPrivate -q '.isPrivate' 2>/dev/null) || return 1
+    private=$(gh repo view "$url" --json isPrivate -q '.isPrivate' 2>/dev/null) || return 2
     [[ "$private" == "true" ]]
 }
 
@@ -1124,11 +1135,16 @@ guard_private_repo() {
     if ! personal_profile "${SANDBOX_PROFILE:-}"; then
         return 0
     fi
-    if is_private_repo "$url"; then
-        local repo_name
+    local rc=0 repo_name
+    is_private_repo "$url" || rc=$?
+    if [[ $rc -ne 1 ]]; then
         repo_name=$(basename "$url" .git)
         echo "" >&2
-        echo "Warning: '${repo_name}' is a private repo — personal sandboxes should only use public repos." >&2
+        if [[ $rc -eq 0 ]]; then
+            echo "Warning: '${repo_name}' is a private repo — personal sandboxes should only use public repos." >&2
+        else
+            echo "Warning: could not check whether '${repo_name}' is private (gh failed) — personal sandboxes should only use public repos." >&2
+        fi
         echo "" >&2
         read -rp "Continue anyway? [y/N]: " confirm
         if [[ "${confirm:-N}" != [yY] ]]; then
