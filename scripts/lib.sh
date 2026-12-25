@@ -8,6 +8,7 @@
 
 JIRA_BASE="${JIRA_BASE:-https://redhat.atlassian.net}"
 _JIRA_AC_FIELD=""
+_JIRA_AC_FIELD_LOOKED_UP=false
 
 jira_auth() {
     local email="${JIRA_USERNAME:-${JIRA_EMAIL:-}}"
@@ -18,21 +19,63 @@ jira_auth() {
     printf '%s' "$email:$token" | base64 -w0
 }
 
+# The credential goes to curl in a config read from a descriptor, not in argv,
+# so other local users cannot read it from the process list.
 jira_get() {
     local path="$1" auth="$2"
-    curl -s -H "Authorization: Basic ${auth}" -H "Accept: application/json" \
-        "${JIRA_BASE}${path}"
+    curl -s -K <(printf 'header = "Authorization: Basic %s"\n' "$auth") \
+        -H "Accept: application/json" "${JIRA_BASE}${path}"
 }
 
+# Names whose values are credentials: shown as REDACTED in dry-run output and
+# masked in --debug traces.
+SECRET_NAME_RE='(TOKEN|KEY|SECRET|CREDENTIAL|PASS|AUTH|COOKIE|BEARER|SESSION|(^|_)PAT(_|$))'
+
+# Filter NAME=value lines on stdin: the whole value goes for a secret name.
+redact_env_lines() {
+    local line name
+    while IFS= read -r line; do
+        name="${line%%=*}"
+        if [[ "$line" == *=* && "${name^^}" =~ $SECRET_NAME_RE ]]; then
+            printf '%s=REDACTED\n' "$name"
+        else
+            printf '%s\n' "$line"
+        fi
+    done
+}
+
+# --debug turns on set -x, which prints every expanded credential (the Jira
+# header, each OPENSHELL_SANDBOX_ value as it is captured). Send the trace
+# through a filter that masks the values of secret-named variables and the
+# Jira basic-auth blob. Call before `set -x`.
+start_redacted_xtrace() {
+    local sed_args=() name val fd d=$'\001'
+    local -a secrets=()
+    for name in $(compgen -e); do
+        [[ "${name^^}" =~ $SECRET_NAME_RE ]] || continue
+        secrets+=("${!name}")
+    done
+    secrets+=("$(jira_auth 2>/dev/null || true)")
+    for val in "${secrets[@]}"; do
+        # Short or multi-line values would shred the trace and are not tokens.
+        [[ ${#val} -ge 8 && "$val" != *$'\n'* ]] || continue
+        val="$(printf '%s' "$val" | sed 's/[][\\.*^$]/\\&/g')"
+        sed_args+=(-e "s${d}${val}${d}REDACTED${d}g")
+    done
+    [[ ${#sed_args[@]} -gt 0 ]] || return 0
+    exec {fd}> >(sed -u "${sed_args[@]}" >&2)
+    BASH_XTRACEFD=$fd
+}
+
+# Sets _JIRA_AC_FIELD (empty when the instance has no such field). Call it
+# directly, never inside $(...): an assignment made in a command substitution
+# dies with its subshell, which left the lookup running once per key.
 discover_ac_field() {
     local auth="$1"
-    if [[ -n "$_JIRA_AC_FIELD" ]]; then
-        echo "$_JIRA_AC_FIELD"
-        return
-    fi
+    [[ "$_JIRA_AC_FIELD_LOOKED_UP" == true ]] && return 0
     _JIRA_AC_FIELD=$(jira_get "/rest/api/3/field" "$auth" | \
         jq -r '.[] | select(.name == "Acceptance Criteria") | .id' | head -1)
-    echo "$_JIRA_AC_FIELD"
+    _JIRA_AC_FIELD_LOOKED_UP=true
 }
 
 render_adf_to_text() {
@@ -84,8 +127,8 @@ else:
 
 fetch_jira_context() {
     local key="$1" auth="$2"
-    local ac_field
-    ac_field=$(discover_ac_field "$auth")
+    discover_ac_field "$auth"
+    local ac_field="$_JIRA_AC_FIELD"
 
     local fields="summary,description,status,issuetype"
     if [[ -n "$ac_field" ]]; then
