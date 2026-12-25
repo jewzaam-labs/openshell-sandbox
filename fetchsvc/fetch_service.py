@@ -18,7 +18,10 @@
 # Everything below exists to keep that from becoming an SSRF pivot into the LAN.
 
 import argparse
+import http.client
+import io
 import ipaddress
+import re
 import socket
 import sys
 import urllib.error
@@ -29,6 +32,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 ALLOWED_SCHEMES = {"http", "https"}
 MAX_BYTES = 8 * 1024 * 1024
 MAX_REDIRECTS = 5
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 TIMEOUT_SECONDS = 30
 USER_AGENT = "openshell-sandbox-fetchsvc/1.0"
 
@@ -42,7 +46,11 @@ def _public_addresses(host):
 
     Checked after resolution, not on the hostname: a name that looks external
     can resolve to 127.0.0.1 or 192.168.x.x. Every address is checked because a
-    name may resolve to several and the client does not choose which is used.
+    name may resolve to several. validate() uses this for an early, readable
+    refusal only; it does not protect the connection. The connection
+    re-resolves through _connect_public(), which checks the addresses it is
+    about to connect to, so a name that changes its answer between the two
+    lookups (DNS rebinding) is still refused.
     """
     try:
         infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
@@ -51,11 +59,18 @@ def _public_addresses(host):
 
     addresses = {info[4][0] for info in infos}
     for address in addresses:
-        ip = ipaddress.ip_address(address)
-        if (ip.is_private or ip.is_loopback or ip.is_link_local
-                or ip.is_multicast or ip.is_reserved or ip.is_unspecified):
-            raise Refused(f"{host} resolves to non-public address {address}")
+        _require_public(host, address)
     return addresses
+
+
+def _require_public(host, address):
+    ip = ipaddress.ip_address(address.split("%", 1)[0])
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    # is_global rejects every non-routable range, including shared address
+    # space 100.64.0.0/10 (tailnet/CGNAT) that the individual flags miss.
+    if not ip.is_global or ip.is_multicast:
+        raise Refused(f"{host} resolves to non-public address {address}")
 
 
 def validate(raw_url):
@@ -69,6 +84,53 @@ def validate(raw_url):
     return parts
 
 
+def _connect_public(address, timeout=None, source_address=None):
+    """socket.create_connection that refuses non-public addresses.
+
+    Resolves once, validates every result, and connects to a validated
+    address, so the address checked is the address used. Tries each validated
+    address in order and raises the last error if none connects.
+    """
+    host, port = address
+    infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+    for info in infos:
+        _require_public(host, info[4][0])
+    last = OSError(f"no address for {host}")
+    for address in dict.fromkeys(info[4][0] for info in infos):
+        try:
+            return socket.create_connection(
+                (address, port), timeout, source_address)
+        except OSError as exc:
+            last = exc
+    raise last
+
+
+# The pin depends on stdlib internals, not public API: http.client's
+# `_create_connection` attribute (the socket factory) and urllib's
+# `HTTPSHandler._context`. selfcheck() drives a real opener.open() through them,
+# so a Python release that stops honouring either fails the check.
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._create_connection = _connect_public
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._create_connection = _connect_public
+
+
+class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_PinnedHTTPConnection, req)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_PinnedHTTPSConnection, req, context=self._context)
+
+
 def fetch(raw_url):
     """Follow redirects manually so each hop is validated before it is taken.
 
@@ -80,7 +142,8 @@ def fetch(raw_url):
         validate(url)
         request = urllib.request.Request(
             url, method="GET", headers={"User-Agent": USER_AGENT})
-        opener = urllib.request.build_opener(_NoRedirect)
+        opener = urllib.request.build_opener(
+            _NoRedirect, _PinnedHTTPHandler, _PinnedHTTPSHandler)
         try:
             with opener.open(request, timeout=TIMEOUT_SECONDS) as response:
                 return url, response.status, response.headers, response.read(MAX_BYTES)
@@ -105,7 +168,10 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         # One line per request, with the full URL. The audit trail an HTTP
         # proxy cannot produce, because it only ever sees the hostname.
-        sys.stdout.write("%s - %s\n" % (self.address_string(), fmt % args))
+        # The URL is sandbox-controlled and percent-decoded: escape control
+        # characters so one request cannot forge extra log lines.
+        line = _CONTROL.sub(lambda m: "\\x%02x" % ord(m.group()), fmt % args)
+        sys.stdout.write("%s - %s\n" % (self.address_string(), line))
         sys.stdout.flush()
 
     def _respond(self, status, body, *, content_type="text/plain; charset=utf-8"):
@@ -169,6 +235,77 @@ def selfcheck():
         except Refused:
             continue
         raise AssertionError(f"should have refused ({why}): {bad}")
+
+    # DNS rebinding: a name validated as public that resolves privately at
+    # connect time must be refused by the connection step itself.
+    real = socket.getaddrinfo
+    try:
+        socket.getaddrinfo = lambda *a, **k: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 80))]
+        try:
+            _connect_public(("rebind.example", 80))
+        except Refused:
+            pass
+        else:
+            raise AssertionError("connect-time loopback was not refused")
+    finally:
+        socket.getaddrinfo = real
+    # The same refusal through the real opener, so it proves the pin hook is
+    # actually used by http.client/urllib and not just that the function works.
+    # getaddrinfo is stubbed: no network is touched.
+    try:
+        socket.getaddrinfo = lambda *a, **k: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 80))]
+        opener = urllib.request.build_opener(
+            _NoRedirect, _PinnedHTTPHandler, _PinnedHTTPSHandler)
+        for scheme in ("http", "https"):
+            try:
+                opener.open(f"{scheme}://rebind.example/", timeout=2)
+            except Refused:
+                pass
+            else:
+                raise AssertionError(f"opener.open did not refuse ({scheme})")
+    finally:
+        socket.getaddrinfo = real
+    # A dead first address must not fail the fetch while another validated one
+    # works; only validated addresses are ever dialled.
+    real_conn = socket.create_connection
+    dialled = []
+
+    def fake_conn(addr, *a, **k):
+        dialled.append(addr[0])
+        if addr[0] == "93.184.216.34":
+            raise OSError("unreachable")
+        return "sock"
+    try:
+        socket.getaddrinfo = lambda *a, **k: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 80)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 80))]
+        socket.create_connection = fake_conn
+        if _connect_public(("multi.example", 80)) != "sock" or \
+                dialled != ["93.184.216.34", "8.8.8.8"]:
+            raise AssertionError(f"no fallback to next address: {dialled}")
+    finally:
+        socket.getaddrinfo = real
+        socket.create_connection = real_conn
+    for bad in ("100.64.0.1", "198.18.0.1", "192.0.0.1", "::ffff:10.0.0.1"):
+        try:
+            _require_public("x", bad)
+        except Refused:
+            continue
+        raise AssertionError(f"non-global address accepted: {bad}")
+
+    # A request cannot forge extra log lines through an encoded newline.
+    handler = Handler.__new__(Handler)
+    handler.client_address = ("1.2.3.4", 1)
+    out = io.StringIO()
+    stdout, sys.stdout = sys.stdout, out
+    try:
+        handler.log_message('FETCH "%s"', "http://a/\nFETCH forged")
+    finally:
+        sys.stdout = stdout
+    if out.getvalue().count("\n") != 1:
+        raise AssertionError("log line was split by an embedded newline")
 
     # A name that resolves publicly must pass. Skipped without DNS.
     try:
