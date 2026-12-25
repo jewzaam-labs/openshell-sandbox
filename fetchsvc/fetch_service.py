@@ -127,17 +127,6 @@ class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
         return self.do_open(_PinnedHTTPSConnection, req, context=self._context)
 
 
-class TooLarge(Exception):
-    """Upstream body longer than MAX_BYTES; never returned truncated."""
-
-
-def _read_capped(response):
-    body = response.read(MAX_BYTES + 1)
-    if len(body) > MAX_BYTES:
-        raise TooLarge(f"response exceeds {MAX_BYTES // (1024 * 1024)} MB limit")
-    return body
-
-
 def fetch(raw_url):
     """Follow redirects manually so each hop is validated before it is taken.
 
@@ -153,13 +142,13 @@ def fetch(raw_url):
             _NoRedirect, _PinnedHTTPHandler, _PinnedHTTPSHandler)
         try:
             with opener.open(request, timeout=TIMEOUT_SECONDS) as response:
-                return url, response.status, response.headers, _read_capped(response)
+                return url, response.status, response.headers, response.read(MAX_BYTES)
         except urllib.error.HTTPError as exc:
             location = exc.headers.get("Location") if exc.headers else None
             if exc.code in (301, 302, 303, 307, 308) and location:
                 url = urllib.parse.urljoin(url, location)
                 continue
-            return url, exc.code, exc.headers, _read_capped(exc)
+            return url, exc.code, exc.headers, exc.read(MAX_BYTES)
     raise Refused(f"more than {MAX_REDIRECTS} redirects")
 
 

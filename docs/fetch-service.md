@@ -94,8 +94,8 @@ be served by search results alone.
   (so a name that changes its DNS answer between check and connect is still
   refused). This is deliberate: the service runs on the host with full network
   access. `tests/test-fetchsvc.sh`.
-- **8 MB** response cap: a larger response gets a 502 `upstream error`, never a
-  truncated 200. **30 s** applies to each socket operation, not to the whole
+- **8 MB** response cap: a larger response is cut off at the cap and returned.
+  **30 s** applies to each socket operation, not to the whole
   fetch. **5** redirects.
 - **Every request is logged** on the host with the full URL, final URL, status,
   and byte count (control characters in a URL are escaped). Treat the URLs you request as visible.
