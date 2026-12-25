@@ -88,14 +88,21 @@ def _connect_public(address, timeout=None, source_address=None):
     """socket.create_connection that refuses non-public addresses.
 
     Resolves once, validates every result, and connects to a validated
-    address, so the address checked is the address used.
+    address, so the address checked is the address used. Tries each validated
+    address in order and raises the last error if none connects.
     """
     host, port = address
     infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
     for info in infos:
         _require_public(host, info[4][0])
-    return socket.create_connection(
-        (infos[0][4][0], port), timeout, source_address)
+    last = OSError(f"no address for {host}")
+    for address in dict.fromkeys(info[4][0] for info in infos):
+        try:
+            return socket.create_connection(
+                (address, port), timeout, source_address)
+        except OSError as exc:
+            last = exc
+    raise last
 
 
 class _PinnedHTTPConnection(http.client.HTTPConnection):
@@ -250,6 +257,27 @@ def selfcheck():
             raise AssertionError("connect-time loopback was not refused")
     finally:
         socket.getaddrinfo = real
+    # A dead first address must not fail the fetch while another validated one
+    # works; only validated addresses are ever dialled.
+    real_conn = socket.create_connection
+    dialled = []
+
+    def fake_conn(addr, *a, **k):
+        dialled.append(addr[0])
+        if addr[0] == "93.184.216.34":
+            raise OSError("unreachable")
+        return "sock"
+    try:
+        socket.getaddrinfo = lambda *a, **k: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 80)),
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("8.8.8.8", 80))]
+        socket.create_connection = fake_conn
+        if _connect_public(("multi.example", 80)) != "sock" or \
+                dialled != ["93.184.216.34", "8.8.8.8"]:
+            raise AssertionError(f"no fallback to next address: {dialled}")
+    finally:
+        socket.getaddrinfo = real
+        socket.create_connection = real_conn
     for bad in ("100.64.0.1", "198.18.0.1", "192.0.0.1", "::ffff:10.0.0.1"):
         try:
             _require_public("x", bad)
