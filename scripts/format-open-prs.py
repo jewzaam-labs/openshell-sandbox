@@ -38,7 +38,7 @@ def extract_refs(pr, all_numbers):
 
 def main():
     if len(sys.argv) < 2:
-        print("Usage: format-open-prs.py <org/repo>", file=sys.stderr)
+        print("Usage: format-open-prs.py <org/repo> [limit]", file=sys.stderr)
         sys.exit(1)
 
     repo = sys.argv[1]

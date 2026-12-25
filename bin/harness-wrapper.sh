@@ -62,8 +62,13 @@ apply_advisor() {
     advisor="$(advisor_for "$1")"
     [[ -n "$advisor" && -f "$ADVISOR_SETTINGS" ]] || return 0
     tmp="${ADVISOR_SETTINGS}.tmp"
+    # Non-fatal, but never silent: a skipped write leaves whatever advisor the
+    # settings already name, which may be a smaller model than this session's.
     jq --arg a "$advisor" '.advisorModel = $a' "$ADVISOR_SETTINGS" > "$tmp" \
-        && mv "$tmp" "$ADVISOR_SETTINGS" || rm -f "$tmp"
+        && mv "$tmp" "$ADVISOR_SETTINGS" || {
+        rm -f "$tmp"
+        echo "Warning: could not set advisorModel=${advisor} in ${ADVISOR_SETTINGS}; the session keeps its existing advisor" >&2
+    }
 }
 
 # The remembered harness, passed in by connect_sandbox() out of the host's

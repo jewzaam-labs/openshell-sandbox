@@ -25,7 +25,7 @@ Open a directory in VS Code backed by an OpenShell sandbox running an agent.
 Options:
   --harness NAME   Agent to launch: claude, codex, or opencode. Optional;
                    remembered in manifest.json and reused on later connects.
-  --profile NAME   Credential profile: work, personal, home, or codex. Required on
+  --profile NAME   Credential profile: work, personal, or home. Required on
                    every invocation, including reopening an existing sandbox.
                    Passed to sandbox.sh.
 
@@ -104,11 +104,11 @@ fi
 # The alternative — reading it back from manifest.json — makes the two commands
 # that upload wildly different credentials look identical at the prompt.
 if [[ -z "$SCODE_PROFILE" ]]; then
-    echo "Error: --profile is required (work, personal, home, codex)" >&2
+    echo "Error: --profile is required (work, personal, home)" >&2
     exit 1
 fi
 if ! valid_profile "$SCODE_PROFILE"; then
-    echo "Error: unknown profile '${SCODE_PROFILE}' (valid: work, personal, home, codex)" >&2
+    echo "Error: unknown profile '${SCODE_PROFILE}' (valid: work, personal, home)" >&2
     exit 1
 fi
 

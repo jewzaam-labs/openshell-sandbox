@@ -269,8 +269,8 @@ conditionally today, and both are segment-scoped under this model:
 | `~/.config/gcloud` | `/sandbox/.config/gcloud` | `profile != personal`, create only (`sandbox.sh:1242-1245`) |
 
 Everything else uploaded is unconditional and belongs to no segment:
-`~/.claude/` minus excludes, `.bashrc`, `.env`, `.gitconfig` and the SSH
-signing key, `bin/`, the system prompt, and the manifest
+`~/.claude/` minus excludes, `.bashrc`, `.env`, `.gitconfig` (the SSH
+signing key is not uploaded: CLAUDE.md gotcha 18), `bin/`, the system prompt, and the manifest
 (`sandbox.sh:496-628`). The OAuth pair — `~/.claude.json` and
 `~/.claude/.credentials.json` — is separate again: it is downloaded before a
 `--recreate` and restored after (`download_claude_state`,

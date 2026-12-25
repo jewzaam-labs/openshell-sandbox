@@ -3,7 +3,8 @@
 Use the `docs-tools:jira-reader` skill for reading Jira issues. Jira
 credentials reach a sandbox only when the operator exported them as
 `OPENSHELL_SANDBOX_` variables at create/refresh time; when they did, the
-sandbox has JIRA_URL, JIRA_API_TOKEN, and JIRA_USERNAME. Check the env before
+sandbox has JIRA_URL, JIRA_USERNAME, and the token as JIRA_TOKEN or
+JIRA_API_TOKEN (whichever the operator exported). Check the env before
 claiming Jira is inaccessible — absent credentials are a host-side setup
 decision, not a policy block.
 

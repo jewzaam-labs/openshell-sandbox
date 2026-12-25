@@ -1,8 +1,9 @@
 # OpenShell sandbox policy: personal + outbound fetch service
 #
-# personal.yaml plus two additions: the fetch service on the host, which
-# performs HTTPS requests on the sandbox's behalf, and direct egress to search
-# engines. The fetch service makes every public URL readable from this sandbox,
+# personal.yaml without its golang-readonly block and without its optional
+# model-provider placeholder, plus two additions: the fetch service on the
+# host, which performs HTTPS requests on the sandbox's behalf, and direct
+# egress to search engines. The fetch service makes every public URL readable from this sandbox,
 # including hosts named nowhere in this file — the fetch service's own
 # validation is what constrains it, not this policy.
 #
