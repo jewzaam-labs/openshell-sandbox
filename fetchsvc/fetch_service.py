@@ -105,6 +105,10 @@ def _connect_public(address, timeout=None, source_address=None):
     raise last
 
 
+# The pin depends on stdlib internals, not public API: http.client's
+# `_create_connection` attribute (the socket factory) and urllib's
+# `HTTPSHandler._context`. selfcheck() drives a real opener.open() through them,
+# so a Python release that stops honouring either fails the check.
 class _PinnedHTTPConnection(http.client.HTTPConnection):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -244,6 +248,23 @@ def selfcheck():
             pass
         else:
             raise AssertionError("connect-time loopback was not refused")
+    finally:
+        socket.getaddrinfo = real
+    # The same refusal through the real opener, so it proves the pin hook is
+    # actually used by http.client/urllib and not just that the function works.
+    # getaddrinfo is stubbed: no network is touched.
+    try:
+        socket.getaddrinfo = lambda *a, **k: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 80))]
+        opener = urllib.request.build_opener(
+            _NoRedirect, _PinnedHTTPHandler, _PinnedHTTPSHandler)
+        for scheme in ("http", "https"):
+            try:
+                opener.open(f"{scheme}://rebind.example/", timeout=2)
+            except Refused:
+                pass
+            else:
+                raise AssertionError(f"opener.open did not refuse ({scheme})")
     finally:
         socket.getaddrinfo = real
     # A dead first address must not fail the fetch while another validated one
