@@ -148,7 +148,12 @@ if personal_profile; then
         check "Jira/Atlassian vars" "unset" "unset"
     fi
 else
-    isset JIRA_TOKEN && check "JIRA_TOKEN" "set" "set" || check "JIRA_TOKEN" "set" "unset"
+    # Either name is accepted, as in lib.sh jira_auth and docs/environment-variables.md.
+    if isset JIRA_TOKEN || isset JIRA_API_TOKEN; then
+        check "JIRA_TOKEN or JIRA_API_TOKEN" "set" "set"
+    else
+        check "JIRA_TOKEN or JIRA_API_TOKEN" "set" "unset"
+    fi
     isset JIRA_URL && check "JIRA_URL" "set" "set" || check "JIRA_URL" "set" "unset"
 fi
 
