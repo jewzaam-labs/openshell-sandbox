@@ -87,9 +87,15 @@ be served by search results alone.
 ## Limits
 
 - **GET only.** No POST, no authenticated requests, no file uploads.
-- **Public addresses only.** Private, loopback, link-local, multicast, and
-  reserved ranges are refused, after DNS resolution and on every redirect hop.
-  This is deliberate: the service runs on the host with full network access.
-- **8 MB** response cap, **30 s** timeout, **5** redirects.
+- **Public addresses only.** Only globally routable addresses are allowed:
+  private, loopback, link-local, multicast, reserved and shared (100.64.0.0/10,
+  which includes tailnet peers) ranges are refused, after DNS resolution, on
+  every redirect hop, and again on the address the connection actually uses
+  (so a name that changes its DNS answer between check and connect is still
+  refused). This is deliberate: the service runs on the host with full network
+  access. `tests/test-fetchsvc.sh`.
+- **8 MB** response cap: a larger response gets a 502 `upstream error`, never a
+  truncated 200. **30 s** applies to each socket operation, not to the whole
+  fetch. **5** redirects.
 - **Every request is logged** on the host with the full URL, final URL, status,
-  and byte count. Treat the URLs you request as visible.
+  and byte count (control characters in a URL are escaped). Treat the URLs you request as visible.

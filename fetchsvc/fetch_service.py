@@ -18,7 +18,10 @@
 # Everything below exists to keep that from becoming an SSRF pivot into the LAN.
 
 import argparse
+import http.client
+import io
 import ipaddress
+import re
 import socket
 import sys
 import urllib.error
@@ -29,6 +32,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 ALLOWED_SCHEMES = {"http", "https"}
 MAX_BYTES = 8 * 1024 * 1024
 MAX_REDIRECTS = 5
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 TIMEOUT_SECONDS = 30
 USER_AGENT = "openshell-sandbox-fetchsvc/1.0"
 
@@ -42,7 +46,11 @@ def _public_addresses(host):
 
     Checked after resolution, not on the hostname: a name that looks external
     can resolve to 127.0.0.1 or 192.168.x.x. Every address is checked because a
-    name may resolve to several and the client does not choose which is used.
+    name may resolve to several. validate() uses this for an early, readable
+    refusal only; it does not protect the connection. The connection
+    re-resolves through _connect_public(), which checks the addresses it is
+    about to connect to, so a name that changes its answer between the two
+    lookups (DNS rebinding) is still refused.
     """
     try:
         infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
@@ -51,11 +59,18 @@ def _public_addresses(host):
 
     addresses = {info[4][0] for info in infos}
     for address in addresses:
-        ip = ipaddress.ip_address(address)
-        if (ip.is_private or ip.is_loopback or ip.is_link_local
-                or ip.is_multicast or ip.is_reserved or ip.is_unspecified):
-            raise Refused(f"{host} resolves to non-public address {address}")
+        _require_public(host, address)
     return addresses
+
+
+def _require_public(host, address):
+    ip = ipaddress.ip_address(address.split("%", 1)[0])
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    # is_global rejects every non-routable range, including shared address
+    # space 100.64.0.0/10 (tailnet/CGNAT) that the individual flags miss.
+    if not ip.is_global or ip.is_multicast:
+        raise Refused(f"{host} resolves to non-public address {address}")
 
 
 def validate(raw_url):
@@ -69,6 +84,53 @@ def validate(raw_url):
     return parts
 
 
+def _connect_public(address, timeout=None, source_address=None):
+    """socket.create_connection that refuses non-public addresses.
+
+    Resolves once, validates every result, and connects to a validated
+    address, so the address checked is the address used.
+    """
+    host, port = address
+    infos = socket.getaddrinfo(host, port, proto=socket.IPPROTO_TCP)
+    for info in infos:
+        _require_public(host, info[4][0])
+    return socket.create_connection(
+        (infos[0][4][0], port), timeout, source_address)
+
+
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._create_connection = _connect_public
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._create_connection = _connect_public
+
+
+class _PinnedHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_PinnedHTTPConnection, req)
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_PinnedHTTPSConnection, req, context=self._context)
+
+
+class TooLarge(Exception):
+    """Upstream body longer than MAX_BYTES; never returned truncated."""
+
+
+def _read_capped(response):
+    body = response.read(MAX_BYTES + 1)
+    if len(body) > MAX_BYTES:
+        raise TooLarge(f"response exceeds {MAX_BYTES // (1024 * 1024)} MB limit")
+    return body
+
+
 def fetch(raw_url):
     """Follow redirects manually so each hop is validated before it is taken.
 
@@ -80,16 +142,17 @@ def fetch(raw_url):
         validate(url)
         request = urllib.request.Request(
             url, method="GET", headers={"User-Agent": USER_AGENT})
-        opener = urllib.request.build_opener(_NoRedirect)
+        opener = urllib.request.build_opener(
+            _NoRedirect, _PinnedHTTPHandler, _PinnedHTTPSHandler)
         try:
             with opener.open(request, timeout=TIMEOUT_SECONDS) as response:
-                return url, response.status, response.headers, response.read(MAX_BYTES)
+                return url, response.status, response.headers, _read_capped(response)
         except urllib.error.HTTPError as exc:
             location = exc.headers.get("Location") if exc.headers else None
             if exc.code in (301, 302, 303, 307, 308) and location:
                 url = urllib.parse.urljoin(url, location)
                 continue
-            return url, exc.code, exc.headers, exc.read(MAX_BYTES)
+            return url, exc.code, exc.headers, _read_capped(exc)
     raise Refused(f"more than {MAX_REDIRECTS} redirects")
 
 
@@ -105,7 +168,10 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         # One line per request, with the full URL. The audit trail an HTTP
         # proxy cannot produce, because it only ever sees the hostname.
-        sys.stdout.write("%s - %s\n" % (self.address_string(), fmt % args))
+        # The URL is sandbox-controlled and percent-decoded: escape control
+        # characters so one request cannot forge extra log lines.
+        line = _CONTROL.sub(lambda m: "\\x%02x" % ord(m.group()), fmt % args)
+        sys.stdout.write("%s - %s\n" % (self.address_string(), line))
         sys.stdout.flush()
 
     def _respond(self, status, body, *, content_type="text/plain; charset=utf-8"):
@@ -169,6 +235,39 @@ def selfcheck():
         except Refused:
             continue
         raise AssertionError(f"should have refused ({why}): {bad}")
+
+    # DNS rebinding: a name validated as public that resolves privately at
+    # connect time must be refused by the connection step itself.
+    real = socket.getaddrinfo
+    try:
+        socket.getaddrinfo = lambda *a, **k: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 80))]
+        try:
+            _connect_public(("rebind.example", 80))
+        except Refused:
+            pass
+        else:
+            raise AssertionError("connect-time loopback was not refused")
+    finally:
+        socket.getaddrinfo = real
+    for bad in ("100.64.0.1", "198.18.0.1", "192.0.0.1", "::ffff:10.0.0.1"):
+        try:
+            _require_public("x", bad)
+        except Refused:
+            continue
+        raise AssertionError(f"non-global address accepted: {bad}")
+
+    # A request cannot forge extra log lines through an encoded newline.
+    handler = Handler.__new__(Handler)
+    handler.client_address = ("1.2.3.4", 1)
+    out = io.StringIO()
+    stdout, sys.stdout = sys.stdout, out
+    try:
+        handler.log_message('FETCH "%s"', "http://a/\nFETCH forged")
+    finally:
+        sys.stdout = stdout
+    if out.getvalue().count("\n") != 1:
+        raise AssertionError("log line was split by an embedded newline")
 
     # A name that resolves publicly must pass. Skipped without DNS.
     try:
