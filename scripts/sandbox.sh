@@ -3550,7 +3550,7 @@ if [[ "$RECREATE_MODE" == true ]]; then
     run openshell sandbox delete "$OS_NAME" "${GW_FLAG[@]}" || true
 
     # 3. Create fresh sandbox without connecting
-    "$0" --create "$SANDBOX_NAME" --no-clone --no-connect ${POLICY_FILE:+--policy "$POLICY_FILE"} ${SANDBOX_PROFILE:+--profile "$SANDBOX_PROFILE"} "${COMMON_ARGS[@]}"
+    "$0" --create "$SANDBOX_NAME" --no-clone --no-connect ${POLICY_FILE:+--policy "$POLICY_FILE"} ${SANDBOX_PROFILE:+--profile "$SANDBOX_PROFILE"} ${HARNESS:+--harness "$HARNESS"} "${COMMON_ARGS[@]}"
 
     # 4. Upload local repos
     "$0" --upload "$SANDBOX_NAME" --force "${COMMON_ARGS[@]}"
@@ -3617,7 +3617,7 @@ if [[ "$ENSURE_MODE" == true ]]; then
         else
             apply_pending "$SANDBOX_NAME" "$SANDBOX_DIR" || exit 1
             echo "Sandbox '${SANDBOX_NAME}' exists, connecting..." >&2
-            connect_sandbox "$OS_NAME" "$WORKDIR"
+            connect_sandbox "$OS_NAME" "$WORKDIR" "$HARNESS" "$SANDBOX_DIR"
         fi
     else
         ENSURE_ARGS=(--create "$SANDBOX_NAME")
@@ -3631,6 +3631,7 @@ if [[ "$ENSURE_MODE" == true ]]; then
         [[ -n "$POLICY_FILE" ]] && ENSURE_ARGS+=(--policy "$POLICY_FILE")
         [[ -n "$SANDBOX_PROFILE" ]] && ENSURE_ARGS+=(--profile "$SANDBOX_PROFILE")
         [[ -n "$SOURCE_DIR" ]] && ENSURE_ARGS+=(--source-dir "$SOURCE_DIR")
+        [[ -n "$HARNESS" ]] && ENSURE_ARGS+=(--harness "$HARNESS")
         [[ "$DRYRUN" == true ]] && ENSURE_ARGS+=(--dryrun)
         [[ "$NO_CONNECT" == true ]] && ENSURE_ARGS+=(--no-connect)
         release_scratch
@@ -3652,7 +3653,13 @@ if [[ -n "$POLICY_FILE" && -z "$SANDBOX_NAME" && -z "$CONNECT_NAME" && "$ENSURE_
         run openshell policy set "${GW_FLAG[@]}" --policy "$POLICY_FILE" "$OS_NAME"
         exit 0
     fi
-    set_output=$(openshell policy set "${GW_FLAG[@]}" --policy "$POLICY_FILE" "$OS_NAME" 2>&1)
+    # A failing set must show why: errexit would otherwise end the script
+    # before the output below is printed.
+    set_output=$(openshell policy set "${GW_FLAG[@]}" --policy "$POLICY_FILE" "$OS_NAME" 2>&1) || {
+        echo "$set_output" >&2
+        echo "Error: openshell policy set failed" >&2
+        exit 1
+    }
     echo "$set_output" >&2
     if ! echo "$set_output" | grep -qi "unchanged"; then
         elapsed=0
@@ -4131,5 +4138,5 @@ if [[ "$NO_CONNECT" == true ]]; then
 fi
 
 echo "Starting Claude in ${WORKDIR}..." >&2
-connect_sandbox "$SANDBOX_TARGET" "$WORKDIR"
+connect_sandbox "$SANDBOX_TARGET" "$WORKDIR" "$HARNESS" "${SANDBOXES_DIR}/${SANDBOX_NAME}"
 exit $?
