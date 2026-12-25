@@ -36,6 +36,7 @@ mkdir -p "$D"
 printf '{"name":"n","repos":{"r":{"url":"%s","ref":"main"}}}' "$EVIL" > "${D}/manifest.json"
 cmd="$(manifest_ensure_cmd sandbox.sh "$D" 'work;touch PWNED2')"
 cd "$TMP"
+words=()
 eval "words=($cmd)"
 [[ ! -e PWNED && ! -e PWNED2 ]] || fail "manifest_ensure_cmd ran injected text"
 printf '%s\n' "${words[@]}" | grep -qxF "$EVIL" || fail "repo url is not one word: ${cmd}"
