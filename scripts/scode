@@ -169,13 +169,13 @@ fi
 # --- GitHub URL mode: PRs and branches, including multi-repo reviews ---
 _all_github_urls=true
 for _arg in "$@"; do
-    [[ "$_arg" =~ ^https://github\.com/[^/]+/[^/]+/(pull/[0-9]+|tree/.+)$ ]] || { _all_github_urls=false; break; }
+    [[ "$_arg" =~ ^https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/(pull/[0-9]+|tree/.+)$ ]] || { _all_github_urls=false; break; }
 done
 
 if [[ "$_all_github_urls" == true ]]; then
     ENSURE_CMD=""
     for _github_url in "$@"; do
-        [[ "$_github_url" =~ ^https://github\.com/([^/]+/[^/]+)/(pull/([0-9]+)|tree/(.+))$ ]]
+        [[ "$_github_url" =~ ^https://github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)/(pull/([0-9]+)|tree/(.+))$ ]]
         gh_repo="${BASH_REMATCH[1]}"
         if [[ "${BASH_REMATCH[2]}" == pull/* ]]; then
             pr_num="${BASH_REMATCH[3]}"
@@ -199,7 +199,8 @@ if [[ "$_all_github_urls" == true ]]; then
         fi
 
         printf -v _quoted_ref "%q" "$ref"
-        ENSURE_CMD+=" --repo ${repo_url} --ref ${_quoted_ref}"
+        printf -v _quoted_url "%q" "$repo_url"
+        ENSURE_CMD+=" --repo ${_quoted_url} --ref ${_quoted_ref}"
     done
 
     sandbox_dir="${SANDBOXES_DIR}/${sandbox_name}"
@@ -224,7 +225,8 @@ if [[ "$1" == "--name" ]]; then
     sandbox_name="$2"
     sandbox_dir="${SANDBOXES_DIR}/${sandbox_name}"
 
-    write_tasks_and_open "${sandbox_dir}" "${SANDBOX_SH} --ensure ${sandbox_name}${PROFILE_FLAG}${HARNESS_FLAG}"
+    printf -v _quoted_name "%q" "$sandbox_name"
+    write_tasks_and_open "${sandbox_dir}" "${SANDBOX_SH} --ensure ${_quoted_name}${PROFILE_FLAG}${HARNESS_FLAG}"
     exit 0
 fi
 
@@ -276,4 +278,8 @@ repo_url="$(git -C "$source_path" remote get-url origin 2>/dev/null)" || {
 SANDBOX_PROFILE="$SCODE_PROFILE" guard_private_repo "$repo_url"
 
 sandbox_dir="${SANDBOXES_DIR}/${sandbox_name}"
-write_tasks_and_open "${sandbox_dir}" "${SANDBOX_SH} --ensure ${sandbox_name}${PROFILE_FLAG} --repo ${repo_url} --ref ${ref} --source-dir ${source_path}"
+printf -v _quoted_name "%q" "$sandbox_name"
+printf -v _quoted_url "%q" "$repo_url"
+printf -v _quoted_ref "%q" "$ref"
+printf -v _quoted_src "%q" "$source_path"
+write_tasks_and_open "${sandbox_dir}" "${SANDBOX_SH} --ensure ${_quoted_name}${PROFILE_FLAG} --repo ${_quoted_url} --ref ${_quoted_ref} --source-dir ${_quoted_src}"

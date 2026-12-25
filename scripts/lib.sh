@@ -1056,11 +1056,11 @@ manifest_harness() {
 manifest_ensure_cmd() {
     local sandbox_sh="$1" dir="$2" profile="${3:-}" manifest="${2}/manifest.json" cmd repo_url repo_ref
     printf -v cmd '%s --ensure %q' "$sandbox_sh" "$(jq -r '.name' "$manifest")"
-    [[ -n "$profile" ]] && cmd+=" --profile ${profile}"
+    [[ -n "$profile" ]] && printf -v cmd '%s --profile %q' "$cmd" "$profile"
     while IFS=$'\t' read -r repo_url repo_ref; do
         # The files dir (sandbox.sh FILES_DIR) gets an entry from its stamps, no url.
         [[ -n "$repo_url" ]] || continue
-        cmd+=" --repo ${repo_url}"
+        printf -v cmd '%s --repo %q' "$cmd" "$repo_url"
         [[ -n "$repo_ref" ]] && printf -v cmd '%s --ref %q' "$cmd" "$repo_ref"
     done < <(jq -r '.repos[] | [.url, (.ref // "")] | @tsv' "$manifest")
     printf '%s\n' "$cmd"
