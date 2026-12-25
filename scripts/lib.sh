@@ -49,7 +49,7 @@ redact_env_lines() {
 # through a filter that masks the values of secret-named variables and the
 # Jira basic-auth blob. Call before `set -x`.
 start_redacted_xtrace() {
-    local sed_args=() name val fd d=$'\001'
+    local sed_args=() name val form q qn fd d=$'\001'
     local -a secrets=()
     for name in $(compgen -e); do
         [[ "${name^^}" =~ $SECRET_NAME_RE ]] || continue
@@ -57,10 +57,21 @@ start_redacted_xtrace() {
     done
     secrets+=("$(jira_auth 2>/dev/null || true)")
     for val in "${secrets[@]}"; do
-        # Short or multi-line values would shred the trace and are not tokens.
-        [[ ${#val} -ge 8 && "$val" != *$'\n'* ]] || continue
-        val="$(printf '%s' "$val" | sed 's/[][\\.*^$]/\\&/g')"
-        sed_args+=(-e "s${d}${val}${d}REDACTED${d}g")
+        # Short values would shred the trace and are not tokens.
+        [[ ${#val} -ge 8 ]] || continue
+        # xtrace prints a value shell-quoted, and the env capture re-encodes it
+        # with %q and appends it to a string that xtrace quotes again, so mask
+        # each of those forms. A multi-line value only ever shows up in these
+        # single-line encoded forms ($'a\nb'), never raw.
+        q="$(printf '%q' "$val")"
+        qn="${q}"$'\n'
+        qn="${qn@Q}"
+        qn="${qn#\$\'}"
+        for form in "$val" "$q" "${val@Q}" "${qn%\\n\'}"; do
+            [[ "$form" != *$'\n'* ]] || continue
+            form="$(printf '%s' "$form" | sed 's/[][\\.*^$]/\\&/g')"
+            sed_args+=(-e "s${d}${form}${d}REDACTED${d}g")
+        done
     done
     [[ ${#sed_args[@]} -gt 0 ]] || return 0
     exec {fd}> >(sed -u "${sed_args[@]}" >&2)
@@ -69,13 +80,20 @@ start_redacted_xtrace() {
 
 # Sets _JIRA_AC_FIELD (empty when the instance has no such field). Call it
 # directly, never inside $(...): an assignment made in a command substitution
-# dies with its subshell, which left the lookup running once per key.
+# dies with its subshell, which left the lookup running once per key. Only a
+# lookup that answered is cached; a failed one warns and is retried, and never
+# fails the caller (Jira context is optional).
 discover_ac_field() {
-    local auth="$1"
+    local auth="$1" field
     [[ "$_JIRA_AC_FIELD_LOOKED_UP" == true ]] && return 0
-    _JIRA_AC_FIELD=$(jira_get "/rest/api/3/field" "$auth" | \
-        jq -r '.[] | select(.name == "Acceptance Criteria") | .id' | head -1)
-    _JIRA_AC_FIELD_LOOKED_UP=true
+    if field=$(jira_get "/rest/api/3/field" "$auth" | jq -er \
+        'if type == "array" then ([.[] | select(.name == "Acceptance Criteria") | .id][0] // "") else error("not a field list") end'); then
+        _JIRA_AC_FIELD="$field"
+        _JIRA_AC_FIELD_LOOKED_UP=true
+    else
+        echo "Warning: Jira field lookup failed; Acceptance Criteria skipped" >&2
+    fi
+    return 0
 }
 
 render_adf_to_text() {
