@@ -13,11 +13,17 @@ USERNAME="${JIRA_USERNAME:?JIRA_USERNAME not set}"
 UNSCOPED="${JIRA_TOKEN:?JIRA_TOKEN not set}"
 SCOPED="$(secret-tool lookup atlassian openshell-sandbox-jira)"
 
+BODY_FILE="$(mktemp)"
+trap 'rm -f "$BODY_FILE"' EXIT
+
 run_test() {
     local label="$1" url="$2" auth_header="$3"
     local http_code body
-    http_code=$(curl -s -o /tmp/jira-test-body -w '%{http_code}' -H "$auth_header" "$url")
-    body=$(cat /tmp/jira-test-body)
+    # The header goes in a config read from a descriptor, not in argv, so it
+    # is not visible in the process list.
+    http_code=$(curl -s -o "$BODY_FILE" -w '%{http_code}' \
+        -K <(printf 'header = "%s"\n' "$auth_header") "$url")
+    body=$(cat "$BODY_FILE")
 
     if [[ "$http_code" == "200" ]]; then
         printf "  %-60s %s\n" "$label" "OK (200)"
@@ -88,6 +94,5 @@ run_test "bearer @ gateway /api/2" \
     "https://api.atlassian.com/ex/jira/${CLOUD_ID}/rest/api/2/issue/${ISSUE}" \
     "$(bearer_auth "$SCOPED")"
 
-rm -f /tmp/jira-test-body
 echo ""
 echo "done."

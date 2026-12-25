@@ -3059,6 +3059,7 @@ fi
 # ---------------------------------------------------------------------------
 
 if [[ "$DEBUG" == true ]]; then
+    start_redacted_xtrace
     set -x
 fi
 
@@ -3900,7 +3901,7 @@ fi
 if [[ "$DRYRUN" == true ]]; then
     echo "" >&2
     echo "--- .env content (redacted tokens) ---" >&2
-    echo "$ENV_CONTENT" | sed 's/\(TOKEN\|KEY\|SECRET\|CREDENTIALS\)=.*/\1=REDACTED/' >&2
+    echo "$ENV_CONTENT" | redact_env_lines >&2
     echo "--------------------------------------" >&2
 fi
 
