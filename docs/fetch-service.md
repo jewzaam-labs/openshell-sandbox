@@ -87,13 +87,13 @@ be served by search results alone.
 ## Limits
 
 - **GET only.** No POST, no authenticated requests, no file uploads.
-- **Public addresses only.** Only globally routable addresses are allowed:
-  private, loopback, link-local, multicast, reserved and shared (100.64.0.0/10,
-  which includes tailnet peers) ranges are refused, after DNS resolution, on
-  every redirect hop, and again on the address the connection actually uses
-  (so a name that changes its DNS answer between check and connect is still
-  refused). This is deliberate: the service runs on the host with full network
-  access. `tests/test-fetchsvc.sh`.
+- **Public addresses only.** Private, loopback, link-local, multicast, and
+  reserved ranges are refused, after DNS resolution, on every redirect hop,
+  and again on the address the connection actually uses (so a name that
+  changes its DNS answer between check and connect is still refused). Shared
+  address space (100.64.0.0/10, which includes tailnet peers) is not refused.
+  This is deliberate: the service runs on the host with full network access.
+  `tests/test-fetchsvc.sh`.
 - **8 MB** response cap: a larger response is cut off at the cap and returned.
   **30 s** applies to each socket operation, not to the whole
   fetch. **5** redirects.

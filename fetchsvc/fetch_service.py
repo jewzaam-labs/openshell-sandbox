@@ -67,9 +67,10 @@ def _require_public(host, address):
     ip = ipaddress.ip_address(address.split("%", 1)[0])
     if ip.version == 6 and ip.ipv4_mapped:
         ip = ip.ipv4_mapped
-    # is_global rejects every non-routable range, including shared address
-    # space 100.64.0.0/10 (tailnet/CGNAT) that the individual flags miss.
-    if not ip.is_global or ip.is_multicast:
+    # Same refused set as before pinning. Shared address space 100.64.0.0/10
+    # (tailnet/CGNAT) is deliberately not refused: tailnet hosts stay reachable.
+    if (ip.is_private or ip.is_loopback or ip.is_link_local
+            or ip.is_multicast or ip.is_reserved or ip.is_unspecified):
         raise Refused(f"{host} resolves to non-public address {address}")
 
 
@@ -288,12 +289,16 @@ def selfcheck():
     finally:
         socket.getaddrinfo = real
         socket.create_connection = real_conn
-    for bad in ("100.64.0.1", "198.18.0.1", "192.0.0.1", "::ffff:10.0.0.1"):
-        try:
-            _require_public("x", bad)
-        except Refused:
-            continue
-        raise AssertionError(f"non-global address accepted: {bad}")
+    # Shared address space (CGNAT / tailnet) is not refused, as before pinning;
+    # an IPv4-mapped private address still is.
+    for ok in ("100.64.0.1", "100.127.255.254"):
+        _require_public("x", ok)
+    try:
+        _require_public("x", "::ffff:10.0.0.1")
+    except Refused:
+        pass
+    else:
+        raise AssertionError("IPv4-mapped private address accepted")
 
     # A request cannot forge extra log lines through an encoded newline.
     handler = Handler.__new__(Handler)

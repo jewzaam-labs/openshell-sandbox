@@ -1,6 +1,6 @@
 #!/bin/bash
 # Runs the fetch service's own no-network selfcheck: scheme and address
-# refusals (including 100.64.0.0/10), the connect-time rebinding refusal, and
+# refusals, that 100.64.0.0/10 is not refused, the connect-time rebinding refusal, and
 # that an encoded newline in a URL cannot split an audit log line.
 set -euo pipefail
 
